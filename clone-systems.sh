@@ -59,8 +59,8 @@ SYSTEM_EXCLUDES=(--exclude='system/logs/' --exclude='system/cache/')
 # Presets: groups of systems that can be ticked in one go (press "p" in the menu).
 # PRESET_NAMES[i] is the title, PRESET_SYSTEMS[i] the Batocera folder names
 # inside /userdata/roms. "extra:NAME" means the top-level folder NAME of /userdata.
-# Folders missing on the source are simply ignored. Saves are left out on purpose:
-# copying them replaces newer saves on the stick, so they are always ticked by hand.
+# Folders missing on the source are simply ignored. Saves are not listed here:
+# they follow their system (see EXTRA_SAVES).
 PRESET_NAMES=(
   "Essentials (system, BIOS, themes, decorations)"
   "Sony PlayStation (PS1 to PS4, PSP, Vita)"
@@ -88,6 +88,23 @@ PRESET_SYSTEMS=(
   "nes snes megadrive genesis mastersystem pcengine gb gbc gba neogeo"
 )
 
+# Ticking a system also ticks its saves: the folder of saves/ with the same name,
+# plus the folders listed here (some emulators use a folder of their own).
+# Folders missing on the source are simply ignored.
+declare -A EXTRA_SAVES=(
+  [psx]="duckstation"
+  [gamecube]="dolphin-emu"
+  [wii]="dolphin-emu"
+  [triforce]="dolphin-emu"
+  [model3]="supermodel"
+  [megacd]="segacd"
+  [segacd]="megacd"
+  [pspminis]="psp"
+  [xbox360xbla]="xbox360"
+  [quake]="tyrquake"
+  [quake2]="vitaquake2"
+)
+
 # Terminal styles (bold, dim, reverse, green, yellow, red, reset).
 B=$'\e[1m'; D=$'\e[2m'; R=$'\e[7m'; G=$'\e[32m'; Y=$'\e[33m'; E=$'\e[31m'; N=$'\e[0m'
 
@@ -111,6 +128,8 @@ sizes=()           # size in MB
 sel=()             # 1 when ticked, 0 when not
 ITEM_COUNT=0       # number of items
 declare -A INDEX_OF_LABEL    # label -> index in the arrays above
+declare -A SAVES_OF          # index of a system -> indexes of its saves items
+declare -A SAVES_ON_STICK    # index of a saves item -> 1 when the stick has its own saves there
 
 # What the report on the stick says was copied by earlier runs.
 declare -A PREV_DATE         # rel -> date of the last copy
@@ -466,7 +485,7 @@ add_item() {
   [ -e "$path" ] || return
 
   if [ "$kind" = "roms" ]; then
-    [ -n "$(find "$path" -type f ! -name '_info.txt' 2>/dev/null | head -n1)" ] || return
+    has_files "$path" || return
   fi
 
   size_mb=$(du -sm "$path" 2>/dev/null | cut -f1)
@@ -511,6 +530,30 @@ scan_items() {
   for i in "${!labels[@]}"; do
     INDEX_OF_LABEL["${labels[$i]}"]=$i
   done
+  link_saves
+}
+
+# has_files <path>: succeeds when there is a real file (not just _info.txt).
+has_files() {
+  [ -n "$(find "$1" -type f ! -name '_info.txt' 2>/dev/null | head -n1)" ]
+}
+
+# link_saves: fill SAVES_OF and SAVES_ON_STICK. The stick itself is checked, not
+# the clone report, so saves are also protected when the report was deleted.
+link_saves() {
+  local i name folder idx
+  for i in "${!rels[@]}"; do
+    case "${rels[$i]}" in
+      saves/*)
+        has_files "$TARGET/${rels[$i]}" && SAVES_ON_STICK[$i]=1 ;;
+      roms/*)
+        name=${rels[$i]#roms/}
+        for folder in "$name" ${EXTRA_SAVES[$name]:-}; do
+          idx=${INDEX_OF_LABEL["(saves) $folder"]:-}
+          [ -n "$idx" ] && SAVES_OF[$i]="${SAVES_OF[$i]:-} $idx"
+        done ;;
+    esac
+  done
 }
 
 # apply_default_ticks: "system" (settings and customisations) starts ticked.
@@ -533,10 +576,59 @@ sel_total() {
   echo "$total"
 }
 
-# tick_all <0|1>: tick (1) or untick (0) every item.
+# tick_all <0|1>: tick (1) or untick (0) every item. Saves the stick already has
+# are never ticked here, because copying them could replace newer progress.
 tick_all() {
   local i
-  for i in "${!sel[@]}"; do sel[$i]=$1; done
+  for i in "${!sel[@]}"; do
+    [ "$1" = 1 ] && [ -n "${SAVES_ON_STICK[$i]:-}" ] && continue
+    sel[$i]=$1
+  done
+}
+
+# saves_in_use <index of a saves item>: succeeds when a ticked system uses it.
+saves_in_use() {
+  local i
+  for i in "${!SAVES_OF[@]}"; do
+    [ "${sel[$i]}" = 1 ] && [[ " ${SAVES_OF[$i]} " == *" $1 "* ]] && return 0
+  done
+  return 1
+}
+
+# set_item <index> <0|1>: tick or untick one item. The saves of a system follow
+# it, except: saves the stick already has are not ticked, and saves shared with
+# another ticked system stay ticked. A saves item only changes itself.
+set_item() {
+  local save
+  sel[$1]=$2
+  for save in ${SAVES_OF[$1]:-}; do
+    if [ "$2" = 1 ]; then
+      [ -n "${SAVES_ON_STICK[$save]:-}" ] || sel[$save]=1
+    else
+      saves_in_use "$save" || sel[$save]=0
+    fi
+  done
+}
+
+# saves_note <index>: put the remark about saves for one menu row in $note.
+saves_note() {
+  local save size=0 ticked=0 kept=0
+  note=""
+  if [ -n "${SAVES_ON_STICK[$1]:-}" ]; then
+    if [ "${sel[$1]}" = 1 ]; then note="   REPLACES the saves on the stick"
+    else note="   tick to replace the stick's"; fi
+    return
+  fi
+  [ "${sel[$1]}" = 1 ] || return
+  for save in ${SAVES_OF[$1]:-}; do
+    if [ "${sel[$save]}" = 1 ]; then
+      ticked=1; size=$((size + sizes[save]))
+    elif [ -n "${SAVES_ON_STICK[$save]:-}" ]; then
+      kept=1
+    fi
+  done
+  [ "$ticked" = 1 ] && note="   + saves $(human "$size")"
+  [ "$kept" = 1 ] && note="$note   saves on stick kept"
 }
 
 # usage_line: one line with a bar, the percentage, the ticked size against the
@@ -563,9 +655,10 @@ usage_line() {
 # draw_menu: redraw the whole item list. Scrolls when the list is longer than
 # the screen, and keeps the cursor row visible.
 draw_menu() {
-  local rows visible i end mark line
+  local rows cols visible i end mark line note
 
   rows=$(tput lines 2>/dev/null || echo 24)
+  cols=$(tput cols 2>/dev/null || echo 80)
   visible=$(( rows - MENU_RESERVED_ROWS ))
   [ "$visible" -lt 5 ] && visible=5
 
@@ -586,8 +679,10 @@ draw_menu() {
   for ((i = scroll_top; i < end; i++)); do
     mark="[ ]"; [ "${sel[$i]}" = 1 ] && mark="[x]"
     line=$(printf '%s %-34s %8s' "$mark" "${labels[$i]}" "$(human "${sizes[$i]}")")
+    saves_note "$i"; line="$line$note"
     # Remember what the report says about this item.
     [ -n "${PREV_DATE[${rels[$i]}]:-}" ] && line="$line   on destination, copied ${PREV_DATE[${rels[$i]}]}"
+    line=${line:0:cols-1}                  # a wrapped line would break the scrolling
     if [ "$i" -eq "$cursor" ]; then echo "${R}${line}${N}"; else echo "$line"; fi
   done
 
@@ -629,7 +724,7 @@ preset_apply() {
   [ "$pi_ticked" -eq "$pi_present" ] && new_state=0
   for system in ${PRESET_SYSTEMS[$1]}; do
     find_preset_item "$system"; idx=$preset_item
-    [ -n "$idx" ] && sel[$idx]=$new_state
+    [ -n "$idx" ] && set_item "$idx" "$new_state"
   done
 }
 
@@ -641,7 +736,7 @@ preset_menu() {
     printf '\e[H\e[2J'
     echo "${B}Presets${N}  (tick or untick a whole group)"
     echo "${D}Up/Down move | ENTER or SPACE apply | b or q back to the list${N}"
-    echo "${D}Only folders that exist on the source are counted. Saves are never included.${N}"
+    echo "${D}Saves are ticked along (not counted here), unless the stick has its own.${N}"
     usage_line
     echo
 
@@ -678,7 +773,7 @@ run_menu() {
     case "$KEY" in
       UP)    cursor=$(( (cursor - 1 + ITEM_COUNT) % ITEM_COUNT )) ;;
       DOWN)  cursor=$(( (cursor + 1) % ITEM_COUNT )) ;;
-      SPACE) sel[$cursor]=$(( 1 - sel[cursor] )) ;;
+      SPACE) set_item "$cursor" $(( 1 - sel[cursor] )) ;;
       p|P)   preset_menu ;;
       a|A)   tick_all 1 ;;
       n|N)   tick_all 0 ;;
@@ -694,10 +789,15 @@ run_menu() {
 # Step 6: last confirmation before anything is copied
 # ------------------------------------------------------------------------------
 confirm_selection() {
-  local total count=0 i answer
+  local total count=0 i answer saves="" saves_mb=0 replaced=""
   total=$(sel_total)
   for i in "${!sel[@]}"; do
-    [ "${sel[$i]}" = 1 ] && count=$((count + 1))
+    [ "${sel[$i]}" = 1 ] || continue
+    count=$((count + 1))
+    [[ "${rels[$i]}" == saves/* ]] || continue
+    saves="$saves ${rels[$i]#saves/}"
+    saves_mb=$((saves_mb + sizes[i]))
+    [ -n "${SAVES_ON_STICK[$i]:-}" ] && replaced="$replaced ${rels[$i]#saves/}"
   done
   [ "$count" -gt 0 ] || die "Nothing selected."
 
@@ -706,6 +806,8 @@ confirm_selection() {
   echo "DESTINATION: $TARGET  [$DST_SUM]"
   echo
   echo "Selected $count item(s), about $(human "$total"). Free on destination: $(human "$FREE")."
+  [ -n "$saves" ] && echo "Saves included ($(human "$saves_mb")):$saves"
+  [ -n "$replaced" ] && echo "${Y}Warning: saves on the stick will be REPLACED, even newer ones:$replaced${N}"
 
   if [ "$total" -gt "$FREE" ]; then
     echo "${Y}Warning: the selection may not fit (files already on the target are counted too).${N}"

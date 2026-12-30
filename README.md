@@ -90,7 +90,8 @@ defaults Batocera created.
 You can run the script again, for example to add a system, but be careful on a stick you already play on:
 
 - Newer **saves and settings** on the stick are replaced for the items you tick. `system` starts ticked, so untick it
-  to keep the settings of the stick. Saves are separate items per system and never start ticked.
+  to keep the settings of the stick. Saves the stick already has are only replaced if you tick them yourself
+  (see [Saves](#saves)).
 - Games you deleted or renamed on the main Batocera **stay on the stick**, because nothing is ever deleted.
 - The space bar counts the full size of the ticked items, including files already on the stick, so it can show
   `OVER by ...` although the new files would fit.
@@ -102,17 +103,33 @@ You can run the script again, for example to add a system, but be careful on a s
 | Up / Down | Move |
 | Space | Tick or untick the item |
 | `p` | Open the presets |
-| `a` / `n` | Tick all / none |
+| `a` / `n` | Tick all (except saves the stick already has) / none |
 | Enter | Continue to the copy |
 | `q` | Quit without copying |
 
 - Every system folder in `roms/` that has at least one game is listed with its size, then every other top-level
   folder of `/userdata` as `(extra) name` (`system`, `bios`, `themes`...).
   The internal ext4 folder `lost+found` is left out.
-- Saves are listed last, one item per system, as `(saves) name` (for example `(saves) psx`). Tick only the ones you need.
+- Saves are listed last, one item per system, as `(saves) name` (for example `(saves) ps2`). They follow their system,
+  see [Saves](#saves).
 - A bar at the top compares the ticked size with the free space on the stick. Green is fine, yellow above 90%,
   red with `OVER by ...` when the selection does not fit.
 - Items already on the stick (from the report) show `on destination, copied <date>`.
+
+### Saves
+
+Ticking a system also ticks its saves, and unticking it unticks them. Its row then shows `+ saves <size>`.
+
+- **Saves already on the stick are protected.** They are not ticked for you, not even by a preset or `a`, so progress made
+  on the stick is not replaced by accident. The system shows `saves on stick kept`, and the saves item shows
+  `tick to replace the stick's`. Tick it yourself to replace them; the last confirmation warns you again.
+- **To leave saves out,** untick the `(saves)` item after ticking the system.
+- **Some emulators use a folder of their own,** for example `duckstation` for PS1 and `dolphin-emu` for GameCube and Wii.
+  The script knows the common ones; edit `EXTRA_SAVES` at the top of the script to add more.
+- **PS Vita games are installed inside `(saves) psvita`.** Without it they probably do not start, and it can be large.
+- **Flatpak ports** need `(saves) flatpak` as well. It is not ticked with `ports`, because it can be large, and copied
+  Flatpak apps are untested.
+- **If a copy was interrupted,** partly copied saves count as already on the stick. Tick them yourself to finish them.
 
 ### Presets
 
@@ -120,7 +137,7 @@ Press `p` to tick a whole group at once. Enter or Space on a group ticks it, and
 Groups: Essentials, Sony PlayStation, Nintendo home consoles, Nintendo handhelds, Sega consoles, Atari,
 NEC / SNK / other classics, Arcade, Home computers, All handhelds, Classic 8/16-bit starter pack.
 **Essentials** ticks `system`, `bios`, `themes` and `decorations`, so the stick looks and works like the main Batocera.
-Presets never tick saves, because copying saves replaces newer ones on the stick.
+Presets also tick the saves of their systems, unless the stick already has its own.
 Only folders that exist on the source are counted. The groups use Batocera's folder names
 (for example PS1 is `psx`, not `ps1`); edit `PRESET_NAMES` and `PRESET_SYSTEMS` at the top of the script to change them.
 
