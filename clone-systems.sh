@@ -48,6 +48,7 @@ MEDIA_DIR="/media"                     # where Batocera mounts extra drives
 BOOT_DIR="/boot"                       # boot partition of the running Batocera
 MOUNTS="/proc/mounts"                  # kernel list of mounted drives
 SYS_BLOCK="/sys/class/block"           # kernel list of disks and partitions
+SYS_BTRFS="/sys/fs/btrfs"              # kernel list of btrfs filesystems and their disks
 BATOCERA_DIRS=(roms bios system)       # folders the first boot creates; the stick must have them
 BAR_WIDTH=30                           # width of the "space used" bar in the menu
 MENU_RESERVED_ROWS=10                  # screen rows kept free for the menu header and footer
@@ -57,9 +58,12 @@ SYSTEM_EXCLUDES=(--exclude='system/logs/' --exclude='system/cache/')
 
 # Presets: groups of systems that can be ticked in one go (press "p" in the menu).
 # PRESET_NAMES[i] is the title, PRESET_SYSTEMS[i] the Batocera folder names
-# inside /userdata/roms. Systems missing on the source are simply ignored.
+# inside /userdata/roms. "extra:NAME" means the top-level folder NAME of /userdata.
+# Folders missing on the source are simply ignored. Saves are left out on purpose:
+# copying them replaces newer saves on the stick, so they are always ticked by hand.
 PRESET_NAMES=(
-  "Sony PlayStation (PS1, PS2, PSP, Vita, PS3)"
+  "Essentials (system, BIOS, themes, decorations)"
+  "Sony PlayStation (PS1 to PS4, PSP, Vita)"
   "Nintendo home consoles"
   "Nintendo handhelds"
   "Sega consoles"
@@ -71,15 +75,16 @@ PRESET_NAMES=(
   "Classic 8/16-bit starter pack"
 )
 PRESET_SYSTEMS=(
-  "psx ps2 psp psvita ps3"
-  "nes fds snes satellaview sufami n64 n64dd gamecube wii wiiu switch"
-  "gb gbc gb2players gbc2players gba nds 3ds virtualboy pokemini"
-  "sg1000 mastersystem megadrive genesis megadrivejp segacd sega32x saturn dreamcast gamegear"
-  "atari2600 atari5200 atari7800 atari800 atarist lynx jaguar"
-  "pcengine pcenginecd supergrafx pcfx neogeo neogeocd ngp ngpc wswan wswanc colecovision intellivision vectrex"
-  "mame fbneo neogeo cps1 cps2 cps3 naomi naomi2 atomiswave model2 model3 daphne"
-  "amiga500 amiga1200 amigacd32 c64 zxspectrum msx1 msx2 amstradcpc dos x68000 pc98 apple2 atarist"
-  "gb gbc gba nds 3ds psp psvita gamegear lynx ngp ngpc wswan wswanc virtualboy pokemini"
+  "extra:system extra:bios extra:themes extra:decorations"
+  "psx ps2 psp pspminis psvita ps3 ps4"
+  "nes famicom nes_hd 3dsen nesbrew nesh fds snes sfc snesh snes-msu1 satellaview sufami sgb sgb-msu1 n64 n64dd gamecube wii wiiu switch"
+  "gb gbh gbc gbch gb2players gbc2players gba gbah nds 3ds virtualboy pokemini gameandwatch"
+  "sg1000 sc3000 mastersystem megadrive megadriveh megadrive-msu genesis megadrivejp megacd segacd sega32x saturn dreamcast gamegear nomad pico beena"
+  "atari2600 atari5200 atari7800 atari800 xegs atarist lynx jaguar jaguarcd"
+  "pcengine pcenginecd supergrafx pcfx neogeo neogeocd ngp ngpc wswan wswanc colecovision intellivision vectrex 3do cdi channelf odyssey2 videopacplus arcadia astrocade"
+  "mame fbneo neogeo neogeo64 cps1 cps2 cps3 naomi naomi2 atomiswave model1 model2 model3 stv hikaru chihiro triforce systemsp lindbergh segaringedge segaringwide segaeuropa-r namco11 namco22 namco2x6 cave3rd gaelco aleck64 megaplay daphne"
+  "amiga500 amiga1200 amigacd32 amigacdtv c64 c128 c20 cplus4 zxspectrum zx81 msx1 msx2 msx2+ msxturbor amstradcpc dos x68000 x1 pc88 pc98 fmtowns apple2 apple2gs macintosh atari800 atarist bbcmicro electron samcoupe"
+  "gb gbh gbc gbch gb2players gbc2players gba gbah nds 3ds psp pspminis psvita gamegear nomad lynx ngp ngpc wswan wswanc virtualboy pokemini gamecom supervision megaduck gamate gp32 arduboy ngage"
   "nes snes megadrive genesis mastersystem pcengine gb gbc gba neogeo"
 )
 
@@ -192,26 +197,56 @@ disks_of_device() {
   [ "$has_slaves" = 1 ] || basename "$path"
 }
 
+# is_mounted <path>: succeeds when a drive is mounted exactly there. Reads the
+# kernel list, because Batocera has no working "mountpoint" command.
+is_mounted() {
+  local path dev mount_point rest
+  path=$(readlink -f "$1")
+  while read -r dev mount_point rest; do
+    [ "$(printf '%b' "$mount_point")" = "$path" ] && return 0       # "\040" -> space
+  done < "$MOUNTS"
+  return 1
+}
+
+# protect_device <device> <where it is used>: add its physical disk(s) to
+# PROTECTED_DISKS. A btrfs filesystem can span several disks: all are added.
+protect_device() {
+  local name members=("$1") devices member disks disk
+  name=$(basename "$(readlink -f "$1")")
+  for devices in "$SYS_BTRFS"/*/devices; do
+    [ -e "$devices/$name" ] || continue
+    for member in "$devices"/*; do members+=("/dev/$(basename "$member")"); done
+  done
+
+  for member in "${members[@]}"; do
+    disks=$(disks_of_device "$member") \
+      || die "Cannot tell which disk holds $2 ($member). Stopping, to protect the source."
+    for disk in $disks; do PROTECTED_DISKS["$disk"]=1; done
+  done
+}
+
 # find_protected_disks: collect the physical disks behind /boot, /userdata and
 # anything mounted inside /userdata. Stops the script when one is unknown,
 # because the source could then not be protected.
 find_protected_disks() {
-  local dev mount_point fs rest disks disk src_found=0 boot_found=0
+  local dev mount_point fs rest src_real src_found=0 boot_found=0
+
+  # Ask df first: /userdata may be a link or a folder of a drive mounted elsewhere.
+  src_real=$(readlink -f "$SRC")
+  dev=$(device_of "$SRC")
+  case "$dev" in /dev/*) protect_device "$dev" "$SRC"; src_found=1 ;; esac
 
   while read -r dev mount_point fs rest; do
     mount_point=$(printf '%b' "$mount_point")              # "\040" -> space
     case "$mount_point" in
-      "$SRC")      src_found=1 ;;
-      "$BOOT_DIR") boot_found=1 ;;
-      "$SRC"/*)    ;;
-      *)           continue ;;
+      "$SRC"|"$src_real")     src_found=1 ;;
+      "$BOOT_DIR")            boot_found=1 ;;
+      "$SRC"/*|"$src_real"/*) ;;
+      *)                      continue ;;
     esac
 
     case "$dev" in
-      /dev/*)
-        disks=$(disks_of_device "$dev") \
-          || die "Cannot tell which disk holds $mount_point ($dev). Stopping, to protect the source."
-        for disk in $disks; do PROTECTED_DISKS["$disk"]=1; done ;;
+      /dev/*) protect_device "$dev" "$mount_point" ;;
       *)
         case "$fs" in
           nfs*|cifs|smb3|tmpfs|overlay|fuse.sshfs|fuse.rclone) ;;   # network or RAM: no local disk
@@ -220,7 +255,7 @@ find_protected_disks() {
     esac
   done < "$MOUNTS"
 
-  [ "$src_found" = 1 ]  || die "$SRC is not a mounted drive. Run this on the main Batocera."
+  [ "$src_found" = 1 ]  || die "$SRC is not on a mounted drive. Run this on the main Batocera."
   [ "$boot_found" = 1 ] || die "$BOOT_DIR is not mounted, so the boot disk cannot be protected."
 }
 
@@ -235,7 +270,7 @@ check_target() {
   case "$path" in "$media"/?*) ;; *) return 1 ;; esac
 
   TARGET_PROBLEM="it is not a mounted drive"
-  mountpoint -q "$path" 2>/dev/null || return 1
+  is_mounted "$path" || return 1
 
   dev=$(device_of "$path")
   TARGET_PROBLEM="its physical disk cannot be identified ($dev)"
@@ -268,7 +303,7 @@ pick_target() {
   local mount_point candidates=() i answer
 
   for mount_point in "$MEDIA_DIR"/*; do
-    mountpoint -q "$mount_point" 2>/dev/null || continue
+    is_mounted "$mount_point" || continue
     if check_target "$mount_point"; then
       candidates+=("$mount_point")
     else
@@ -424,7 +459,7 @@ warn_if_cloned_before() {
 
 # add_item <label> <path relative to $SRC> [roms]
 # Appends one item (with its size) to the list. With "roms" as third argument
-# the folder is skipped when it only holds Batocera's default _info.txt.
+# the item is skipped when it only holds Batocera's default _info.txt.
 add_item() {
   local label=$1 rel=$2 kind=$3 path="$SRC/$2" size_mb
 
@@ -443,7 +478,8 @@ add_item() {
 }
 
 # scan_items: one item per system folder in roms/, then one item per other
-# top-level folder of /userdata (system, bios, saves, themes, ...).
+# top-level folder of /userdata (system, bios, themes, ...), then one item per
+# folder (or loose file) in saves/. Empty folders in roms/ and saves/ are skipped.
 scan_items() {
   local dir path name
 
@@ -456,9 +492,14 @@ scan_items() {
   for path in "$SRC"/*; do
     name=$(basename "$path")
     [ "$name" = "roms" ] && continue
+    [ "$name" = "saves" ] && continue           # listed per system below
     [ "$name" = "$TOOLS_DIR" ] && continue      # our own folder, not part of Batocera
     [ "$name" = "lost+found" ] && continue      # internal folder of ext4 drives
     add_item "(extra) $name" "$name"
+  done
+  for path in "$SRC"/saves/*; do
+    name=$(basename "$path")
+    add_item "(saves) $name" "saves/$name" roms
   done
   echo
 
@@ -556,14 +597,22 @@ draw_menu() {
 
 # ---- presets -----------------------------------------------------------------
 
+# find_preset_item <word of PRESET_SYSTEMS>: put the index of its item in
+# $preset_item, or nothing when the source does not have it.
+find_preset_item() {
+  local label=$1
+  [[ "$label" == extra:* ]] && label="(extra) ${label#extra:}"
+  preset_item=${INDEX_OF_LABEL[$label]:-}
+}
+
 # preset_info <preset index>
-# Sets three globals: pi_present (systems of the group that exist on the source),
+# Sets three globals: pi_present (items of the group that exist on the source),
 # pi_ticked (how many of those are ticked) and pi_size (their total size, MB).
 preset_info() {
-  local system idx
+  local system idx preset_item
   pi_present=0; pi_ticked=0; pi_size=0
   for system in ${PRESET_SYSTEMS[$1]}; do
-    idx=${INDEX_OF_LABEL[$system]:-}
+    find_preset_item "$system"; idx=$preset_item
     [ -n "$idx" ] || continue
     pi_present=$((pi_present + 1))
     pi_size=$((pi_size + sizes[idx]))
@@ -574,12 +623,12 @@ preset_info() {
 # preset_apply <preset index>: tick the whole group, or untick it when it is
 # already fully ticked (so the same key switches it on and off).
 preset_apply() {
-  local system idx new_state=1
+  local system idx preset_item new_state=1
   preset_info "$1"
   [ "$pi_present" -gt 0 ] || return
   [ "$pi_ticked" -eq "$pi_present" ] && new_state=0
   for system in ${PRESET_SYSTEMS[$1]}; do
-    idx=${INDEX_OF_LABEL[$system]:-}
+    find_preset_item "$system"; idx=$preset_item
     [ -n "$idx" ] && sel[$idx]=$new_state
   done
 }
@@ -590,9 +639,9 @@ preset_menu() {
 
   while true; do
     printf '\e[H\e[2J'
-    echo "${B}Presets${N}  (tick or untick a whole group of systems)"
+    echo "${B}Presets${N}  (tick or untick a whole group)"
     echo "${D}Up/Down move | ENTER or SPACE apply | b or q back to the list${N}"
-    echo "${D}Only systems that exist on the source are counted.${N}"
+    echo "${D}Only folders that exist on the source are counted. Saves are never included.${N}"
     usage_line
     echo
 
@@ -602,7 +651,7 @@ preset_menu() {
       elif [ "$pi_ticked" -eq "$pi_present" ]; then mark="[x]"
       elif [ "$pi_ticked" -gt 0 ];             then mark="[~]"
       else mark="[ ]"; fi
-      line=$(printf '%s %-44s %2d/%-2d systems %8s' \
+      line=$(printf '%s %-44s %2d/%-2d items %8s' \
              "$mark" "${PRESET_NAMES[$i]}" "$pi_ticked" "$pi_present" "$(human "$pi_size")")
       if [ "$i" -eq "$preset_cursor" ]; then echo "${R}${line}${N}"; else echo "$line"; fi
     done

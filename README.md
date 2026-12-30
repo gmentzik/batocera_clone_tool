@@ -90,7 +90,7 @@ defaults Batocera created.
 You can run the script again, for example to add a system, but be careful on a stick you already play on:
 
 - Newer **saves and settings** on the stick are replaced for the items you tick. `system` starts ticked, so untick it
-  to keep the settings of the stick.
+  to keep the settings of the stick. Saves are separate items per system and never start ticked.
 - Games you deleted or renamed on the main Batocera **stay on the stick**, because nothing is ever deleted.
 - The space bar counts the full size of the ticked items, including files already on the stick, so it can show
   `OVER by ...` although the new files would fit.
@@ -107,8 +107,9 @@ You can run the script again, for example to add a system, but be careful on a s
 | `q` | Quit without copying |
 
 - Every system folder in `roms/` that has at least one game is listed with its size, then every other top-level
-  folder of `/userdata` as `(extra) name` (`system`, `bios`, `saves`, `themes`...).
+  folder of `/userdata` as `(extra) name` (`system`, `bios`, `themes`...).
   The internal ext4 folder `lost+found` is left out.
+- Saves are listed last, one item per system, as `(saves) name` (for example `(saves) psx`). Tick only the ones you need.
 - A bar at the top compares the ticked size with the free space on the stick. Green is fine, yellow above 90%,
   red with `OVER by ...` when the selection does not fit.
 - Items already on the stick (from the report) show `on destination, copied <date>`.
@@ -116,9 +117,11 @@ You can run the script again, for example to add a system, but be careful on a s
 ### Presets
 
 Press `p` to tick a whole group at once. Enter or Space on a group ticks it, and again unticks it.
-Groups: Sony PlayStation, Nintendo home consoles, Nintendo handhelds, Sega consoles, Atari,
+Groups: Essentials, Sony PlayStation, Nintendo home consoles, Nintendo handhelds, Sega consoles, Atari,
 NEC / SNK / other classics, Arcade, Home computers, All handhelds, Classic 8/16-bit starter pack.
-Only systems that exist on the source are counted. The groups use Batocera's folder names
+**Essentials** ticks `system`, `bios`, `themes` and `decorations`, so the stick looks and works like the main Batocera.
+Presets never tick saves, because copying saves replaces newer ones on the stick.
+Only folders that exist on the source are counted. The groups use Batocera's folder names
 (for example PS1 is `psx`, not `ps1`); edit `PRESET_NAMES` and `PRESET_SYSTEMS` at the top of the script to change them.
 
 ### The report on the stick
@@ -176,5 +179,5 @@ The scripts are built so that nothing they generate can be mistaken for a Batoce
   that system too.
 - **Clean-up utilities.** If they remove entries for missing files, avoid running them on the clone until
   it holds all the systems you want. Otherwise they may drop entries from your collections.
-- **Testing status.** `clone-systems.sh` was tested on Linux with real `rsync` and ext4 disk images, `userdata-report.sh` only
-  against mock folders. Neither has run on a real Batocera yet. Try a small system first. If an error appears, note the exact message.
+- **Testing status.** `userdata-report.sh` has run on a real Batocera 44. `clone-systems.sh` was tested on Linux with real
+  `rsync` and disk images, but not yet on a real Batocera. Try a small system first. If an error appears, note the exact message.

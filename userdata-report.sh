@@ -71,16 +71,17 @@ report_system() {
 # 2. Drives and filesystem types. exFAT cannot store permissions or symlinks,
 #    so the type of the stick matters for the clone.
 report_drives() {
-  local m
+  local dev m rest
   section "2. DRIVES AND FILESYSTEMS"
   df -Th 2>/dev/null | grep -E '^Filesystem|/userdata|/media|/boot|^/dev/'
   echo
   echo "userdata is on: $(df -P "$UD" | awk 'NR==2 {print $1}')  type: $(stat -f -c %T "$UD")"
   echo "mounts under /media:"
-  for m in /media/*; do
-    mountpoint -q "$m" 2>/dev/null || continue
+  while read -r dev m rest; do
+    m=$(printf '%b' "$m")                    # "\040" -> space
+    case "$m" in /media/*) ;; *) continue ;; esac
     echo "  $m  $(stat -f -c %T "$m")  $(df -Ph "$m" | awk 'NR==2 {print $2" total, "$4" free"}')"
-  done
+  done < /proc/mounts
 }
 
 # 3. Size of every top-level item (roms, bios, system, ...), biggest first.
